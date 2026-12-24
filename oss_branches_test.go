@@ -91,16 +91,28 @@ func TestOSSStorage_OfflineBranches(t *testing.T) {
 	assert.Error(t, err)
 
 	assert.False(t, isPreconditionError(nil))
+	// 类型化的 OSS 服务端错误：按状态码/错误码判定（T3 修复后的首选路径）
+	assert.True(t, isPreconditionError(oss.ServiceError{StatusCode: 412, Code: "PreconditionFailed"}))
+	assert.True(t, isPreconditionError(oss.ServiceError{StatusCode: 409, Code: "Conflict"}))
+	assert.True(t, isPreconditionError(oss.ServiceError{StatusCode: 200, Code: "ForbidOverwrite"}))
+	assert.False(t, isPreconditionError(oss.ServiceError{StatusCode: 503, Code: "ServiceUnavailable"}))
+	// 没有类型信息时的字符串回退：只保留精确短语
 	assert.True(t, isPreconditionError(errors.New("PreconditionFailed")))
 	assert.True(t, isPreconditionError(errors.New("412")))
-	assert.True(t, isPreconditionError(errors.New("condition")))
-	assert.True(t, isPreconditionError(errors.New("Conflict")))
 	assert.True(t, isPreconditionError(errors.New("Forbid Overwrite")))
+	// T3 修复：宽泛的 "condition" / "Conflict" 子串不再算条件失败——
+	// 否则任何带这两个词的故障都会被当成 CAS 冲突而无限重试，掩盖真实故障。
+	assert.False(t, isPreconditionError(errors.New("condition")))
+	assert.False(t, isPreconditionError(errors.New("Conflict")))
 	assert.False(t, isPreconditionError(errors.New("other")))
 	assert.False(t, isNotFoundError(nil))
+	assert.True(t, isNotFoundError(oss.ServiceError{StatusCode: 404, Code: "NoSuchKey"}))
+	assert.True(t, isNotFoundError(oss.ServiceError{Code: "NoSuchKey"}))
+	assert.False(t, isNotFoundError(oss.ServiceError{StatusCode: 502, Code: "BadGateway"}))
 	assert.True(t, isNotFoundError(errors.New("NoSuchKey")))
-	assert.True(t, isNotFoundError(errors.New("404")))
 	assert.True(t, isNotFoundError(errors.New("does not exist")))
+	// T3 修复：裸 "404" 不再命中（网关/代理的 404 页面不代表对象不存在）
+	assert.False(t, isNotFoundError(errors.New("404")))
 	assert.False(t, isNotFoundError(errors.New("other")))
 
 	plain, err := NewOSSStorage(context.Background(), &OSSStorageOptions{

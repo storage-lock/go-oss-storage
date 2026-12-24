@@ -3,6 +3,7 @@ package oss_storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -292,26 +293,47 @@ func (x *OSSStorage) List(ctx context.Context) (go_iterator.Iterator[*storage.Lo
 	return go_iterator.FromSlice(slice), nil
 }
 
-// isPreconditionError 检查是否为前置条件失败错误
+// isPreconditionError 检查是否为前置条件失败错误。
+//
+// 修复前的判定完全依赖错误字符串，且包含 "condition" / "Conflict" 两个宽泛匹配：
+// 任何文案里带这些词的错误（网络层包装、SDK 内部错误）都会被翻译成 ErrVersionMiss，
+// 上层把一次真实故障当成"CAS 没抢到"无限重试，故障被永久掩盖。
+// 现在优先用 OSS SDK 的类型化 ServiceError（HTTP 状态码 + ErrorCode），
+// 只在拿不到类型时才退回字符串匹配。
+//   - 条件写冲突：412 PreconditionFailed / 409 Conflict / x-oss-forbid-overwrite 触发
 func isPreconditionError(err error) bool {
 	if err == nil {
+		return false
+	}
+	var svc oss.ServiceError
+	if errors.As(err, &svc) {
+		if svc.StatusCode == http.StatusPreconditionFailed || svc.StatusCode == http.StatusConflict {
+			return true
+		}
+		switch svc.Code {
+		case "PreconditionFailed", "ConditionNotMatch", "FileAlreadyExists", "ForbidOverwrite":
+			return true
+		}
 		return false
 	}
 	errStr := err.Error()
 	return strings.Contains(errStr, "PreconditionFailed") ||
 		strings.Contains(errStr, "412") ||
-		strings.Contains(errStr, "condition") ||
-		strings.Contains(errStr, "Conflict") ||
 		strings.Contains(strings.ToLower(errStr), "forbid overwrite")
 }
 
-// isNotFoundError 检查是否为对象不存在错误
+// isNotFoundError 检查是否为对象不存在错误。
+// 修复前匹配裸 "404"，网关/代理返回的任意 404 页面都会被当成"对象不存在"，
+// 上层据此认为锁是空的并去抢占，直接破坏互斥性。
 func isNotFoundError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var svc oss.ServiceError
+	if errors.As(err, &svc) {
+		return svc.StatusCode == http.StatusNotFound || svc.Code == "NoSuchKey"
+	}
 	errStr := err.Error()
 	return strings.Contains(errStr, "NoSuchKey") ||
-		strings.Contains(errStr, "404") ||
 		strings.Contains(errStr, "does not exist")
 }

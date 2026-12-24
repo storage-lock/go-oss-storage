@@ -82,7 +82,7 @@ func TestOSSStorage_UpdateWithVersion(t *testing.T) {
 	ossGetObjectDetailedMeta = func(*oss.Bucket, string) (http.Header, error) { return header, nil }
 
 	ossGetObject = func(*oss.Bucket, string) (io.ReadCloser, error) {
-		return nil, errors.New("404")
+		return nil, oss.ServiceError{StatusCode: 404, Code: "NoSuchKey"}
 	}
 	assert.ErrorIs(t, s.UpdateWithVersion(ctx, "id", 1, 2, info), storage_lock.ErrVersionMiss)
 
